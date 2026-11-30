@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1114">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Price Lens</title>
+<style>
+:root{--bg:#0b1114;--ink:#f2f5f6;--muted:#9fb0b6;--accent:#ff2e4d;--ok:#2fd29b;--sheet:#121b1f;--line:#243238}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0;background:#000}
+#video,#photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#photo{display:none}
+#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+header{position:fixed;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;background:linear-gradient(#000a,#0000)}
+header h1{font-size:18px;margin:0;font-weight:650;flex:1}
+.pill{font-size:13px;padding:4px 10px;border-radius:99px;background:#0008;color:var(--muted);white-space:nowrap}
+.pill.live{color:var(--ok)}
+.pill.busy::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.pill.busy::before{animation:none}}
+#sheet{position:fixed;left:0;right:0;bottom:0;background:var(--sheet);border-radius:18px 18px 0 0;padding:10px 14px calc(env(safe-area-inset-bottom) + 12px);max-height:62vh;display:flex;flex-direction:column;gap:10px;box-shadow:0 -8px 30px #0008}
+.grab{width:40px;height:4px;border-radius:2px;background:var(--line);margin:0 auto}
+.controls{display:flex;gap:8px}
+button,select,input[type=checkbox]{font:inherit}
+button{min-height:44px;border:0;border-radius:12px;padding:0 14px;background:#1d2a30;color:var(--ink);font-weight:600}
+button.primary{background:var(--accent);color:#fff;flex:1}
+button:focus-visible,select:focus-visible{outline:2px solid var(--ok);outline-offset:2px}
+#list{overflow:auto;display:flex;flex-direction:column;gap:6px;min-height:0}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 10px;border-radius:10px;background:#0b1114}
+.row .from{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .to{font-weight:700;font-size:18px;white-space:nowrap}
+.empty{color:var(--muted);font-size:14px;padding:4px 2px}
+details{border-top:1px solid var(--line);padding-top:8px}
+summary{cursor:pointer;min-height:36px;display:flex;align-items:center;color:var(--muted);font-size:15px}
+.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:8px 10px;align-items:center;padding:6px 0;font-size:15px}
+select{min-height:44px;border-radius:10px;border:1px solid var(--line);background:#0b1114;color:var(--ink);padding:0 8px;font-size:16px;width:100%}
+.check{display:flex;gap:10px;align-items:center;grid-column:1/-1;min-height:40px}
+.check input{width:22px;height:22px;accent-color:var(--accent)}
+.note{font-size:13px;color:var(--muted);margin:4px 0 0}
+#msg{display:none;position:fixed;top:30%;left:16px;right:16px;padding:16px;border-radius:14px;background:#000c;text-align:center}
+label.file{display:inline-flex;align-items:center;justify-content:center}
+#fileIn{display:none}
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <img id="photo" alt="Scanned photo">
+  <canvas id="overlay"></canvas>
+</div>
+<header>
+  <h1>Price Lens</h1>
+  <span id="status" class="pill">Starting…</span>
+</header>
+<div id="msg"></div>
+<section id="sheet">
+  <div class="grab"></div>
+  <div class="controls">
+    <button id="startBtn" class="primary">Start camera</button>
+    <button id="freezeBtn" disabled>Freeze</button>
+    <label class="file"><button id="photoBtn" type="button">Photo</button></label>
+    <input id="fileIn" type="file" accept="image/*" capture="environment">
+  </div>
+  <div id="list"><div class="empty">Point the camera at price tags, menus or receipts. Converted prices appear on screen and here.</div></div>
+  <details>
+    <summary>Settings and exchange rates</summary>
+    <div class="set">
+      <span>Convert to</span><select id="target"></select>
+      <span>A "$" or plain number here means</span><select id="local"></select>
+      <label class="check"><input type="checkbox" id="plain"> Treat plain numbers (no symbol) as prices</label>
+    </div>
+    <div class="controls"><button id="ratesBtn" style="flex:1">Update exchange rates</button></div>
+    <p class="note" id="ratesInfo">Rates not loaded yet.</p>
+    <p class="note">Text is read on your phone. The internet is only used to download the reading engine once and to fetch exchange rates (free, no account).</p>
+  </details>
+</section>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"><\/script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const video=$('video'),photo=$('photo'),overlay=$('overlay'),ctx=overlay.getContext('2d');
+const statusEl=$('status'),list=$('list'),msg=$('msg');
+const store={get(k,d){try{const v=localStorage.getItem('pl_'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('pl_'+k,JSON.stringify(v))}catch(e){}}};
+const NAMES={CAD:'Canadian dollar',USD:'US dollar',EUR:'Euro',GBP:'British pound',JPY:'Japanese yen',CNY:'Chinese yuan',MXN:'Mexican peso',DOP:'Dominican peso',AUD:'Australian dollar',NZD:'New Zealand dollar',CHF:'Swiss franc',INR:'Indian rupee',KRW:'South Korean won',BRL:'Brazilian real',ARS:'Argentine peso',CLP:'Chilean peso',COP:'Colombian peso',PEN:'Peruvian sol',CRC:'Costa Rican colón',JMD:'Jamaican dollar',TTD:'Trinidad dollar',HKD:'Hong Kong dollar',SGD:'Singapore dollar',TWD:'Taiwan dollar',THB:'Thai baht',VND:'Vietnamese dong',PHP:'Philippine peso',IDR:'Indonesian rupiah',MYR:'Malaysian ringgit',TRY:'Turkish lira',ILS:'Israeli shekel',AED:'UAE dirham',SAR:'Saudi riyal',EGP:'Egyptian pound',ZAR:'South African rand',NGN:'Nigerian naira',KES:'Kenyan shilling',MAD:'Moroccan dirham',SEK:'Swedish krona',NOK:'Norwegian krone',DKK:'Danish krone',ISK:'Icelandic króna',PLN:'Polish złoty',CZK:'Czech koruna',HUF:'Hungarian forint',RON:'Romanian leu',UAH:'Ukrainian hryvnia',RUB:'Russian ruble'};
+const SYMBOLS=[['US$','USD'],['U$S','USD'],['CA$','CAD'],['CAD$','CAD'],['C$','CAD'],['AU$','AUD'],['A$','AUD'],['NZ$','NZD'],['MX$','MXN'],['HK$','HKD'],['NT$','TWD'],['RD$','DOP'],['TT$','TTD'],['R$','BRL'],['S$','SGD'],['J$','JMD'],['S/.','PEN'],['S/','PEN'],['€','EUR'],['£','GBP'],['￥','JPY'],['¥','JPY'],['円','JPY'],['元','CNY'],['₹','INR'],['₩','KRW'],['₽','RUB'],['₺','TRY'],['₱','PHP'],['฿','THB'],['₫','VND'],['₪','ILS'],['₦','NGN'],['₴','UAH'],['₡','CRC'],['zł','PLN'],['Kč','CZK'],['Ft','HUF'],['lei','RON'],['CHF','CHF'],['Fr.','CHF'],['Rp','IDR'],['RM','MYR'],['Rs.','INR'],['Rs','INR'],['kr.','SEK'],['kr','SEK'],['$',null]];
+const NORDIC=new Set(['SEK','NOK','DKK','ISK']);
+const S={target:store.get('target','CAD'),local:store.get('local','USD'),plain:store.get('plain',false)};
+const opts=Object.keys(NAMES).map(c=>`<option value="${c}">${c} · ${NAMES[c]}</option>`).join('');
+$('target').innerHTML=opts;$('local').innerHTML=opts;$('target').value=S.target;$('local').value=S.local;$('plain').checked=S.plain;
+$('target').onchange=e=>{S.target=e.target.value;store.set('target',S.target);rerender()};$('local').onchange=e=>{S.local=e.target.value;store.set('local',S.local);rerender()};$('plain').onchange=e=>{S.plain=e.target.checked;store.set('plain',S.plain);rerender()};
+let rates=store.get('rates',null);
+function ratesText(){if(!rates){$('ratesInfo').textContent='Rates not loaded yet. Connect to the internet and tap Update.';return}const d=new Date(rates.time);$('ratesInfo').textContent=`Rates from ${rates.src}, saved ${d.toLocaleString()}. They are kept for offline use.`}
+async function loadRates(force){if(!force&&rates&&Date.now()-rates.time<6*3600e3){ratesText();return}$('ratesInfo').textContent='Updating rates…';try{const r=await fetch('https://open.er-api.com/v6/latest/USD');const j=await r.json();if(j.result!=='success')throw 0;rates={base:'USD',rates:j.rates,time:Date.now(),src:'open.er-api.com'}}catch(e){try{const r=await fetch('https://api.frankfurter.app/latest?from=USD');const j=await r.json();j.rates.USD=1;rates={base:'USD',rates:j.rates,time:Date.now(),src:'frankfurter.app (ECB)'}}catch(e2){ratesText();if(!rates)$('ratesInfo').textContent='Could not reach the rate service. Check your connection and tap Update.';return}}store.set('rates',rates);ratesText();rerender()}
+$('ratesBtn').onclick=()=>loadRates(true);
+function convert(amt,from,to){if(!rates||!rates.rates[from]||!rates.rates[to])return null;return amt/rates.rates[from]*rates.rates[to]}
+const fmtCache={};function fmt(v,cur){if(!fmtCache[cur])fmtCache[cur]=new Intl.NumberFormat('en-CA',{style:'currency',currency:cur});return fmtCache[cur].format(v)}
+const NUM=/(?<!\d)(?:\d{1,3}(?:[.,'   ]\d{3}(?!\d))+(?:[.,]\d{1,2}(?!\d))?|\d+(?:[.,]\d{1,2}(?!\d))?)/g;
+function parseAmount(s){s=s.replace(/['   ]/g,'');const ld=s.lastIndexOf('.'),lc=s.lastIndexOf(',');if(ld>-1&&lc>-1){const dec=ld>lc?'.':',';const th=dec==='.'?',':'.';return +s.split(th).join('').replace(dec,'.')}const sep=ld>-1?'.':lc>-1?',':null;if(!sep)return +s;const parts=s.split(sep);if(parts.length===2&&parts[1].length<=2)return +(parts[0]+'.'+parts[1]);return +parts.join('')}
+function symbolAt(text,start,end){const before=text.slice(Math.max(0,start-5),start).replace(/\s+$/,'');const after=text.slice(end).replace(/^\s+/,'');for(const[sym,code]of SYMBOLS){if(before.endsWith(sym))return{code:code||S.local,sym,pre:true};if(after.startsWith(sym)&&!/^[A-Za-z]/.test(after.slice(sym.length)))return{code:code||S.local,sym}}const codeB=before.match(/([A-Z]{3})$/),codeA=after.match(/^([A-Z]{3})\b/);for(const m of[codeB,codeA])if(m&&(NAMES[m[1]]||(rates&&rates.rates[m[1]])))return{code:m[1],sym:m[1],pre:m===codeB};return null}
+function findPrices(text){const out=[];let m;NUM.lastIndex=0;while((m=NUM.exec(text))){const s=m.index,e=s+m[0].length,after=text.slice(e).replace(/^\s+/,'');if(/^(%|kg|g\b|mg|ml|cl|l\b|lb|oz|cm|mm|km|m\b|min|h\b|x\b|pcs)/i.test(after))continue;let cur=symbolAt(text,s,e);if(!cur){if(!S.plain)continue;if(m[0].replace(/\D/g,'').length>7)continue;if(/^(19|20)\d\d$/.test(m[0]))continue;cur={code:S.local,sym:''}}let code=cur.code;if(NORDIC.has(S.local)&&(cur.sym==='kr'||cur.sym==='kr.'))code=S.local;const amt=parseAmount(m[0]);if(!isFinite(amt)||amt<=0)continue;out.push({start:s,end:e,raw:!cur.sym?m[0]:cur.pre?cur.sym+(cur.sym.length>1&&!/\$$/.test(cur.sym)?' ':'')+m[0]:m[0]+' '+cur.sym,amt,code})}return out}
+let worker=null,ready=false,busy=false,running=false,frozen=false,mode='camera';let found=[];let frameW=1,frameH=1;const grab=document.createElement('canvas'),gctx=grab.getContext('2d',{willReadFrequently:true});
+function setStatus(t,cls){statusEl.textContent=t;statusEl.className='pill '+(cls||'')}
+async function initOCR(){if(typeof Tesseract==='undefined'){setStatus('Offline');showMsg('The text reader could not load. Connect to the internet once and reload the page.');return}setStatus('Loading reader…');try{worker=await Tesseract.createWorker('eng');await worker.setParameters({tessedit_pageseg_mode:'11',preserve_interword_spaces:'1'});ready=true;setStatus('Ready','live')}catch(e){setStatus('Error');showMsg('The text reader failed to start: '+e.message)}}
+function showMsg(t){msg.textContent=t;msg.style.display='block';setTimeout(()=>msg.style.display='none',6000)}
+function prepFrame(src,w,h){const max=1280,k=Math.min(1,max/Math.max(w,h));grab.width=Math.round(w*k);grab.height=Math.round(h*k);gctx.filter='grayscale(1) contrast(1.4)';gctx.drawImage(src,0,0,grab.width,grab.height);gctx.filter='none';frameW=grab.width;frameH=grab.height}
+async function scan(){if(!ready||busy)return;busy=true;setStatus('Reading','live busy');try{const{data}=await worker.recognize(grab);const res=[];for(const line of data.lines||[]){const t=line.text.replace(/\n/g,' ');for(const p of findPrices(t)){const b=line.bbox,L=Math.max(1,t.length);const x0=b.x0+(b.x1-b.x0)*Math.max(0,p.start-2)/L,x1=b.x0+(b.x1-b.x0)*Math.min(L,p.end+2)/L;res.push({...p,box:{x0,y0:b.y0,x1,y1:b.y1}})}}found=res;rerender()}catch(e){console.warn(e)}busy=false;setStatus(frozen?'Frozen':mode==='photo'?'Photo':'Live','live')}
+async function loop(){while(running){if(!frozen&&ready&&!busy&&video.readyState>=2){prepFrame(video,video.videoWidth,video.videoHeight);await scan()}await new Promise(r=>setTimeout(r,250))}}
+function rerender(){drawOverlay();drawList()}
+function mapRect(){const el=mode==='photo'?photo:video;const vw=mode==='photo'?photo.naturalWidth:video.videoWidth,vh=mode==='photo'?photo.naturalHeight:video.videoHeight;const cw=overlay.clientWidth,ch=overlay.clientHeight;const sc=Math.max(cw/vw,ch/vh),ox=(cw-vw*sc)/2,oy=(ch-vh*sc)/2,k=vw/frameW;return{f:(x,y)=>[ox+x*k*sc,oy+y*k*sc]}}
+function drawOverlay(){const dpr=devicePixelRatio||1;overlay.width=overlay.clientWidth*dpr;overlay.height=overlay.clientHeight*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,overlay.width,overlay.height);if(!found.length)return;const{f}=mapRect();ctx.textBaseline='middle';for(const p of found){const v=convert(p.amt,p.code,S.target);if(v==null)continue;const[x0,y0]=f(p.box.x0,p.box.y0),[x1,y1]=f(p.box.x1,p.box.y1);ctx.strokeStyle='#ff2e4d';ctx.lineWidth=2;ctx.strokeRect(x0,y0,x1-x0,y1-y0);const label=fmt(v,S.target),fs=Math.max(15,Math.min(26,(y1-y0)*0.9));ctx.font=`700 ${fs}px system-ui,sans-serif`;const w=ctx.measureText(label).width+14,h=fs+10;let lx=Math.min(Math.max(4,x0),overlay.clientWidth-w-4),ly=y0-h-3;if(ly<4)ly=y1+3;ctx.fillStyle='#ff2e4d';roundRect(lx,ly,w,h,8);ctx.fill();ctx.fillStyle='#fff';ctx.fillText(label,lx+7,ly+h/2+1)}}
+function roundRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]);
+function drawList(){if(!found.length){list.innerHTML=`<div class="empty">${running||mode==='photo'?'No prices seen yet. Hold steady and get closer to the price.':'Point the camera at price tags, menus or receipts. Converted prices appear on screen and here.'}</div>`;return}if(!rates){list.innerHTML='<div class="empty">Prices found, but exchange rates are not loaded. Open Settings and tap Update.</div>';return}list.innerHTML=found.map(p=>{const v=convert(p.amt,p.code,S.target);return`<div class="row"><span class="from">${esc(p.raw)} · ${esc(p.code)}</span><span class="to">${v==null?'—':esc(fmt(v,S.target))}</span></div>`}).join('')}
+addEventListener('resize',drawOverlay);
+$('startBtn').onclick=async()=>{if(running){stopCam();return}try{const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});video.srcObject=stream;await video.play();mode='camera';photo.style.display='none';video.style.display='block';running=true;frozen=false;found=[];rerender();$('startBtn').textContent='Stop';$('freezeBtn').disabled=false;$('freezeBtn').textContent='Freeze';setStatus('Live','live');loop()}catch(e){showMsg(location.protocol==='https:'?'Camera access was blocked. Allow camera for this site in Chrome settings, or use Photo.':'The camera only works when this page is opened over https. Use Photo instead, or host the page (see instructions).')}};
+function stopCam(){running=false;const s=video.srcObject;if(s)s.getTracks().forEach(t=>t.stop());video.srcObject=null;$('startBtn').textContent='Start camera';$('freezeBtn').disabled=true;setStatus(ready?'Ready':'Loading…','live')}
+$('freezeBtn').onclick=()=>{frozen=!frozen;if(frozen){video.pause();$('freezeBtn').textContent='Resume';setStatus('Frozen','live')}else{video.play();$('freezeBtn').textContent='Freeze';setStatus('Live','live')}};
+$('photoBtn').onclick=()=>{if(running)stopCam();$('fileIn').click()};
+$('fileIn').onchange=e=>{const file=e.target.files[0];if(!file)return;if(running)stopCam();photo.onload=async()=>{mode='photo';video.style.display='none';photo.style.display='block';found=[];rerender();prepFrame(photo,photo.naturalWidth,photo.naturalHeight);await scan()};photo.src=URL.createObjectURL(file);e.target.value=''};
+const readyPromise=initOCR();loadRates(false);ratesText();
+}
+</script>
+</body>
+</html>
